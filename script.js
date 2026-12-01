@@ -145,6 +145,9 @@ class SecurityManager {
       }, 400);
     };
     this._h.focus = () => clearTimeout(this._blurTimer);
+    this._h.fullscreen = () => {
+      if (this._active && !document.fullscreenElement) this._fire('fullscreen_exit');
+    };
 
     this._h.ctx  = (e) => e.preventDefault();
 
@@ -178,6 +181,7 @@ class SecurityManager {
     document.addEventListener('visibilitychange', this._h.vis);
     window.addEventListener('blur',               this._h.blur);
     window.addEventListener('focus',              this._h.focus);
+    document.addEventListener('fullscreenchange', this._h.fullscreen);
     document.addEventListener('contextmenu',      this._h.ctx);
     document.addEventListener('keydown',          this._h.key);
     document.addEventListener('copy',             this._h.copy);
@@ -191,6 +195,7 @@ class SecurityManager {
     document.removeEventListener('visibilitychange', this._h.vis);
     window.removeEventListener('blur',               this._h.blur);
     window.removeEventListener('focus',              this._h.focus);
+    document.removeEventListener('fullscreenchange', this._h.fullscreen);
     document.removeEventListener('contextmenu',      this._h.ctx);
     document.removeEventListener('keydown',          this._h.key);
     document.removeEventListener('copy',             this._h.copy);
@@ -202,7 +207,7 @@ class SecurityManager {
   _fire(type) {
     if (!this._active || this._cooldown) return;
     this._cooldown = true;
-    setTimeout(() => { this._cooldown = false; }, 4200);
+    setTimeout(() => { this._cooldown = false; }, 900);
     this.onViolation(type);
   }
 }
@@ -434,7 +439,11 @@ class ReportExporter {
       ? data.violations.map(v => `<tr>
           <td>${v.n}</td>
           <td>${fmtDT(v.time)}</td>
-          <td>${v.type === 'tab_switch' ? 'Tab Switch' : 'Window Blur'}</td>
+          <td>${({
+            tab_switch: 'Tab Switch',
+            fullscreen_exit: 'Fullscreen Exit',
+            window_blur: 'Window Blur'
+          })[v.type] || 'Security Event'}</td>
           <td>Q${v.qIdx + 1}</td>
         </tr>`).join('')
       : '<tr><td colspan="4" style="text-align:center;color:#888;padding:12px">No violations recorded</td></tr>';
@@ -575,6 +584,7 @@ class QuizApp {
     this.vioOverlay = $('vio');
     this.vioMsg     = $('vio-msg');
     this.vioCnt     = $('vio-cnt');
+    this.vioResume  = $('vio-resume');
     this.termDiv    = $('term');
 
     /* camera */
@@ -604,6 +614,7 @@ class QuizApp {
     this.violationLog = [];    // detailed log for export
     this.terminated   = false;
     this._qStart      = null;  // question start timestamp (ms)
+    this._pausedRemaining = null;
 
     /* ── sub-systems ── */
     this.wm       = new Watermark($('wm'));
@@ -622,6 +633,7 @@ class QuizApp {
       el.addEventListener('keydown', e => { if (e.key === 'Enter') this._start(); })
     );
     this.nextBtn.addEventListener('click', () => this._next());
+    this.vioResume.addEventListener('click', () => this._resumeFullscreen());
     document.getElementById('restartBtn').addEventListener('click', () => this._restart());
     document.getElementById('termSeeBtn').addEventListener('click', () => {
       this.termDiv.classList.remove('show');
@@ -636,13 +648,25 @@ class QuizApp {
   }
 
   /* ─── Start exam ─── */
-  _start() {
+  async _start() {
     const name = this.inpName.value.trim();
     const id   = this.inpId.value.trim();
 
     this.inpName.classList.toggle('err', !name);
     this.inpId.classList.toggle('err',   !id);
     if (!name || !id) return;
+
+    if (!document.fullscreenEnabled || !document.documentElement.requestFullscreen) {
+      alert('Fullscreen is required for this exam. Please use a supported browser and try again.');
+      return;
+    }
+
+    try {
+      await document.documentElement.requestFullscreen();
+    } catch (error) {
+      alert('Fullscreen could not be started. Please allow fullscreen and try again.');
+      return;
+    }
 
     this.studentName  = name;
     this.studentId    = id;
@@ -651,6 +675,8 @@ class QuizApp {
     this.violations   = 0;
     this.violationLog = [];
     this.terminated   = false;
+    this._pausedRemaining = null;
+    this.vioResume.style.display = 'none';
 
     /* ── FEATURE 1: Shuffle questions AND shuffle each question's options ── */
     this.questions = this._shuffle([...BANK]).slice(0, PICK).map(q => {
@@ -665,20 +691,29 @@ class QuizApp {
     });
 
     this.proctor = new Proctor(this.camFeed, count => this._onSnap(count));
-    this.proctor.start().then(ok => {
-      if (ok) {
-        this.camBox.classList.add('on');
-        this.hdrName.textContent = name;
-        this._showScreen('quiz');
-        this.wm.update(name, id, '');
-        this.wm.start();
-        this.sec.activate();
-        this._loadQ();
-      } else {
-        alert('Camera access is required to start the quiz. Please allow camera access and try again.');
-        if (this.proctor) { this.proctor.stop(); this.proctor = null; }
-      }
-    });
+    const cameraReady = await this.proctor.start();
+    if (!cameraReady) {
+      alert('Camera access is required to start the quiz. Please allow camera access and try again.');
+      this.proctor.stop();
+      this.proctor = null;
+      this._leaveFullscreen();
+      return;
+    }
+    if (!document.fullscreenElement) {
+      alert('Fullscreen was exited before the exam started. Please begin again and remain in fullscreen.');
+      this.proctor.stop();
+      this.proctor = null;
+      this._leaveFullscreen();
+      return;
+    }
+
+    this.camBox.classList.add('on');
+    this.hdrName.textContent = name;
+    this._showScreen('quiz');
+    this.wm.update(name, id, '');
+    this.wm.start();
+    this.sec.activate();
+    this._loadQ();
   }
 
   /* ─── Load a question ─── */
@@ -798,11 +833,6 @@ class QuizApp {
   /* ─── Security violation ─── */
   _onViolation(type) {
     if (this.terminated) return;
-    const isFirstQ = this.idx === 0;
-    if (isFirstQ) {
-      if (this.proctor) this.proctor.snap('violation_first_question');
-      return;
-    }
 
     this.violations++;
 
@@ -824,10 +854,22 @@ class QuizApp {
     const savedRem  = this.tmr ? this.tmr.rem : TIMEOUT;
     if (this.tmr) this.tmr.stop();
 
-    const label = type === 'tab_switch' ? 'Tab switch detected' : 'Window focus lost';
+    const labels = {
+      tab_switch: 'Tab switch detected',
+      fullscreen_exit: 'Fullscreen exited',
+      window_blur: 'Window focus lost'
+    };
+    const label = labels[type] || 'Security event detected';
     this.vioMsg.textContent = `${label} — Violation ${this.violations}/${MAX_VIO}. Resuming in`;
     this._updateVioDotsUI();
     this.vioOverlay.classList.add('show');
+
+    this._pausedRemaining = savedRem;
+    if (!document.fullscreenElement) {
+      this.vioMsg.textContent = `${label} — Violation ${this.violations}/${MAX_VIO}. Return to fullscreen to continue.`;
+      this.vioResume.style.display = 'block';
+      return;
+    }
 
     let cd = 3;
     this.vioCnt.textContent = cd;
@@ -836,10 +878,37 @@ class QuizApp {
       this.vioCnt.textContent = cd;
       if (cd <= 0) {
         clearInterval(iv);
+        if (!document.fullscreenElement) {
+          this.vioMsg.textContent = 'Fullscreen is required. Return to fullscreen to continue.';
+          this.vioResume.style.display = 'block';
+          return;
+        }
         this.vioOverlay.classList.remove('show');
         if (!this.terminated) this.tmr.start(savedRem);
       }
     }, 1000);
+  }
+
+  async _resumeFullscreen() {
+    try {
+      await document.documentElement.requestFullscreen();
+      this.vioResume.style.display = 'none';
+      this.vioOverlay.classList.remove('show');
+      if (!this.terminated && this.tmr && this._pausedRemaining !== null) {
+        this.tmr.start(this._pausedRemaining);
+      }
+      this._pausedRemaining = null;
+    } catch (error) {
+      this.vioMsg.textContent = 'Fullscreen could not be restored. Click the button to try again.';
+    }
+  }
+
+  _leaveFullscreen() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(error => {
+        console.error('Could not exit fullscreen:', error);
+      });
+    }
   }
 
   /* ─── Terminate (3 violations) ─── */
@@ -881,6 +950,7 @@ class QuizApp {
   /* ─── Show results screen ─── */
   _showResults() {
     if (this.proctor) this.proctor.stop();
+    this._leaveFullscreen();
     this._showScreen('result');
 
     /* ── FEATURE 3: init exporter ── */
@@ -928,6 +998,8 @@ class QuizApp {
     this.wm.stop();
     this.sec.deactivate();
     this.termDiv.classList.remove('show');
+    this.vioResume.style.display = 'none';
+    this._pausedRemaining = null;
     this.camBox.classList.remove('on');
     this.snapCountEl.textContent = '0';
     this._showScreen('setup');

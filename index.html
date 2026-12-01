@@ -65,6 +65,11 @@ html,body{
 #vio .vio-dots{display:flex;gap:8px;margin-top:4px}
 #vio .vio-dot{width:10px;height:10px;border-radius:50%;background:var(--surface2)}
 #vio .vio-dot.hit{background:var(--warn)}
+#vio-resume{
+  display:none;background:var(--accent);color:#0D1B2A;
+  font-family:var(--fd);font-size:.9rem;font-weight:700;
+  border:0;border-radius:10px;padding:13px 22px;cursor:pointer;
+}
 
 /* ── Terminated overlay ── */
 #term{
@@ -392,6 +397,7 @@ html,body{
     <div class="vio-dot" id="vd1"></div>
     <div class="vio-dot" id="vd2"></div>
   </div>
+  <button id="vio-resume">Return to fullscreen to continue</button>
 </div>
 
 <!-- Terminated overlay -->
@@ -426,6 +432,8 @@ html,body{
       <h4>⚠ Exam Rules</h4>
       <ul>
         <li>Do not switch browser tabs or minimize the window</li>
+        <li>Do not use phones, messaging apps, or floating chat heads during the exam</li>
+        <li>The exam must remain in fullscreen; leaving it pauses the timer</li>
         <li>Your name and ID are watermarked on every question</li>
         <li>Webcam is required — snapshots are taken during the exam</li>
         <li>Answer options are randomized per student per session</li>
