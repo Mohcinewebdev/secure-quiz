@@ -309,6 +309,61 @@ class Proctor {
   }
 }
 
+/* ══════════════════════════════════════════
+   CLASS: DeviceDetector
+   Browser-only YOLO/ONNX detection on the existing exam camera stream.
+   The verified COCO model contains laptop (63) and cell phone (67). It does
+   not contain tablet or camera; those require a custom-trained ONNX model.
+══════════════════════════════════════════ */
+class DeviceDetector {
+  constructor(video, canvas) {
+    this.video = video; this.canvas = canvas; this.ctx = canvas.getContext('2d');
+    this.prep = document.createElement('canvas'); this.prep.width = 640; this.prep.height = 480;
+    this.pctx = this.prep.getContext('2d', { willReadFrequently: true });
+    this.session = null; this.running = false; this.busy = false; this.raf = 0; this.nextAt = 0;
+    this.tracks = []; this.nextId = 1; this.transform = null; this.fps = [];
+    this.modelUrl = 'https://huggingface.co/unileon-robotics/YOLO8-ONNX/resolve/main/yolov8n.onnx';
+    this.labels = new Map([[63, 'Laptop'], [67, 'Smartphone']]);
+    this.ui = { dot: document.getElementById('detectDot'), state: document.getElementById('detectState'), provider: document.getElementById('detectProvider'), list: document.getElementById('detectList'), fps: document.getElementById('detectFps') };
+  }
+  status(state, provider, live = false) { this.ui.state.textContent = state; this.ui.provider.textContent = provider; this.ui.dot.classList.toggle('live', live); }
+  async load() {
+    if (this.session) return;
+    if (!window.ort) throw new Error('ONNX Runtime Web failed to load.');
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+    ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1);
+    this.status('Loading AI model', 'YOLOv8n · downloading locally');
+    if (navigator.gpu) {
+      try { this.session = await ort.InferenceSession.create(this.modelUrl, { executionProviders: ['webgpu'], graphOptimizationLevel: 'all' }); this.status('AI ready', 'WebGPU · phone + laptop · tablet/camera unavailable'); return; }
+      catch (e) { console.warn('WebGPU unavailable; falling back to WASM.', e); this.session = null; }
+    }
+    this.session = await ort.InferenceSession.create(this.modelUrl, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    this.status('AI ready', 'WASM · phone + laptop · tablet/camera unavailable');
+  }
+  async start() { try { await this.load(); this.running = true; this.nextAt = performance.now(); this.raf = requestAnimationFrame(t => this.loop(t)); } catch (e) { console.error(e); this.status('AI unavailable', e.message || 'Model load failed'); } }
+  stop() { this.running = false; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; this.busy = false; this.clear(); this.tracks = []; this.renderList([]); this.status('AI stopped', 'No inference running'); }
+  loop(now) { if (!this.running) return; this.raf = requestAnimationFrame(t => this.loop(t)); if (this.busy || now < this.nextAt || this.video.readyState < 2) return; this.nextAt = now + 83; this.infer().catch(e => { console.error(e); this.status('AI error', e.message || 'Inference failed'); }); }
+  input() {
+    const vw = this.video.videoWidth, vh = this.video.videoHeight; if (!vw || !vh) return null;
+    this.pctx.fillStyle = '#000'; this.pctx.fillRect(0, 0, 640, 480); const scale = Math.min(640 / vw, 480 / vh), dw = vw * scale, dh = vh * scale, padX = (640 - dw) / 2, padY = (480 - dh) / 2;
+    this.pctx.drawImage(this.video, padX, padY, dw, dh); const rgba = this.pctx.getImageData(0, 0, 640, 480).data, plane = 640 * 480, data = new Float32Array(3 * plane);
+    for (let i = 0, p = 0; i < rgba.length; i += 4, p++) { data[p] = rgba[i] / 255; data[plane + p] = rgba[i + 1] / 255; data[2 * plane + p] = rgba[i + 2] / 255; }
+    this.transform = { scale, padX, padY, vw, vh }; return new ort.Tensor('float32', data, [1, 3, 480, 640]);
+  }
+  decode(tensor) {
+    const d = tensor.dims, first = d[1] <= 200, rows = first ? d[2] : d[1], channels = first ? d[1] : d[2], a = tensor.data, get = (r, c) => first ? a[c * rows + r] : a[r * channels + c], out = [];
+    for (let r = 0; r < rows; r++) { let cls = -1, score = 0; for (let c = 4; c < channels; c++) { const s = get(r, c); if (s > score) { score = s; cls = c - 4; } } if (!this.labels.has(cls) || score < .35) continue; const cx = get(r, 0), cy = get(r, 1), w = get(r, 2), h = get(r, 3), b = this.box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2); if (b.w > 2 && b.h > 2) out.push({ label: this.labels.get(cls), cls, score, box: b }); }
+    out.sort((a, b) => b.score - a.score); return out.filter((x, i, arr) => !arr.slice(0, i).some(y => y.cls === x.cls && this.iou(x.box, y.box) > .45)).slice(0, 20);
+  }
+  box(x1, y1, x2, y2) { const t = this.transform, x = Math.max(0, Math.min(t.vw, (x1 - t.padX) / t.scale)), y = Math.max(0, Math.min(t.vh, (y1 - t.padY) / t.scale)), r = Math.max(0, Math.min(t.vw, (x2 - t.padX) / t.scale)), b = Math.max(0, Math.min(t.vh, (y2 - t.padY) / t.scale)); return { x, y, w: Math.max(0, r - x), h: Math.max(0, b - y) }; }
+  iou(a, b) { const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)), y = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)), inter = x * y; return inter / (a.w * a.h + b.w * b.h - inter || 1); }
+  track(dets) { const used = new Set(); for (const t of this.tracks) { let best = -1, score = .25; dets.forEach((d, i) => { if (!used.has(i) && d.label === t.label) { const s = this.iou(t.box, d.box); if (s > score) { score = s; best = i; } } }); if (best >= 0) { const d = dets[best]; used.add(best); t.box = d.box; t.score = d.score; t.missed = 0; t.visible = true; } else { t.missed++; t.visible = false; } } dets.forEach((d, i) => { if (!used.has(i)) this.tracks.push({ id: this.nextId++, label: d.label, box: d.box, score: d.score, missed: 0, visible: true }); }); this.tracks = this.tracks.filter(t => t.missed <= 8); return this.tracks; }
+  async infer() { if (!this.session || this.busy) return; this.busy = true; const started = performance.now(), input = this.input(); if (!input) { this.busy = false; return; } let dets; try { const result = await this.session.run({ [this.session.inputNames[0]]: input }); dets = this.decode(result[this.session.outputNames[0]]); } finally { input.dispose(); this.busy = false; } const all = this.track(dets); this.draw(all); this.renderList(all); this.fps.push(1000 / Math.max(1, performance.now() - started)); if (this.fps.length > 20) this.fps.shift(); this.ui.fps.textContent = (this.fps.reduce((a, b) => a + b, 0) / this.fps.length).toFixed(1); }
+  clear() { this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); }
+  draw(items) { const w = this.video.videoWidth, h = this.video.videoHeight; if (!w || !h) return; if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; } this.clear(); this.ctx.lineWidth = Math.max(2, w / 500); this.ctx.font = `${Math.max(11, w / 70)}px sans-serif`; items.filter(t => t.visible || t.missed <= 3).forEach(t => { const b = t.box; this.ctx.globalAlpha = t.visible ? 1 : .35; this.ctx.strokeStyle = t.label === 'Smartphone' ? '#00C4B4' : '#7aa2ff'; this.ctx.strokeRect(b.x, b.y, b.w, b.h); const text = `#${t.id} ${t.label} ${Math.round(t.score * 100)}%`; this.ctx.fillStyle = this.ctx.strokeStyle; this.ctx.fillRect(b.x, Math.max(0, b.y - 21), this.ctx.measureText(text).width + 10, 20); this.ctx.fillStyle = '#07131f'; this.ctx.fillText(text, b.x + 5, Math.max(14, b.y - 7)); }); this.ctx.globalAlpha = 1; }
+  renderList(items) { const visible = items.filter(t => t.visible); this.ui.list.innerHTML = visible.length ? visible.map(t => `<b>#${t.id} ${t.label} ${Math.round(t.score * 100)}%</b>`).join(' · ') : 'No supported device detected'; }
+}
+
 
 /* ══════════════════════════════════════════
    CLASS: ReportExporter
@@ -591,6 +646,7 @@ class QuizApp {
     this.camBox      = $('camBox');
     this.camFeed     = $('camFeed');
     this.snapCountEl = $('snapCount');
+    this.detector    = new DeviceDetector(this.camFeed, $('detectCanvas'));
 
     /* result */
     this.rCard    = $('rCard');
@@ -708,6 +764,7 @@ class QuizApp {
     }
 
     this.camBox.classList.add('on');
+    this.detector.start();
     this.hdrName.textContent = name;
     this._showScreen('quiz');
     this.wm.update(name, id, '');
@@ -916,6 +973,7 @@ class QuizApp {
     this.terminated = true;
     if (this.tmr)     this.tmr.stop();
     if (this.proctor) this.proctor.snap('terminated');
+    this.detector.stop();
     this.sec.deactivate();
     this.vioOverlay.classList.remove('show');
 
@@ -942,6 +1000,7 @@ class QuizApp {
   _endQuiz() {
     if (this.tmr)     this.tmr.stop();
     if (this.proctor) this.proctor.snap('exam_end');
+    this.detector.stop();
     this.sec.deactivate();
     this.wm.stop();
     this._showResults();
@@ -949,6 +1008,7 @@ class QuizApp {
 
   /* ─── Show results screen ─── */
   _showResults() {
+    this.detector.stop();
     if (this.proctor) this.proctor.stop();
     this._leaveFullscreen();
     this._showScreen('result');
@@ -994,6 +1054,7 @@ class QuizApp {
   _restart() {
     this.inpName.value = '';
     this.inpId.value   = '';
+    this.detector.stop();
     if (this.proctor) { this.proctor.stop(); this.proctor = null; }
     this.wm.stop();
     this.sec.deactivate();

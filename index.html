@@ -188,13 +188,14 @@ html,body{
 .cam-box{
   display:none;
   position:relative;
-  width:80px;height:60px;
+  width:180px;height:125px;
   border-radius:8px;overflow:hidden;
   border:1.5px solid var(--warn);
   flex-shrink:0;
 }
 .cam-box.on{display:block}
 .cam-box video{width:100%;height:100%;object-fit:cover;display:block}
+.cam-box canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .cam-rec{
   position:absolute;bottom:3px;left:4px;
   font-size:.58rem;font-weight:600;color:var(--warn);
@@ -213,6 +214,12 @@ html,body{
   background:rgba(0,196,180,.8);
   padding:1px 5px;border-radius:3px;
 }
+.ai-badge{position:absolute;top:3px;left:4px;font-size:.58rem;font-weight:700;color:#07131f;background:var(--accent);padding:1px 5px;border-radius:3px}
+.detect-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 13px;font-size:.75rem;color:var(--text2)}
+.detect-bar strong{color:var(--text)}
+.detect-status{display:flex;align-items:center;gap:7px;min-width:0}.detect-dot{width:7px;height:7px;border-radius:50%;background:var(--surface2);flex-shrink:0}.detect-dot.live{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.detect-list{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}.detect-list b{color:var(--accent);font-weight:600}
+@media(max-width:580px){.cam-box{width:132px;height:92px}.detect-bar{flex-wrap:wrap}.detect-list{order:3;flex-basis:100%;text-align:left}}
 
 /* Timer Ring */
 .timer-wrap{position:relative;width:66px;height:66px;flex-shrink:0}
@@ -464,6 +471,8 @@ html,body{
       <div class="qhdr-right">
         <div id="camBox" class="cam-box">
           <video id="camFeed" autoplay muted playsinline></video>
+          <canvas id="detectCanvas"></canvas>
+          <div class="ai-badge">AI</div>
           <div class="cam-rec">REC</div>
           <div class="cam-snaps-badge" id="snapCount">0</div>
         </div>
@@ -477,6 +486,12 @@ html,body{
           <div class="t-num" id="tNum">30</div>
         </div>
       </div>
+    </div>
+
+    <div class="detect-bar">
+      <div class="detect-status"><span id="detectDot" class="detect-dot"></span><span><strong id="detectState">AI waiting</strong><br><span id="detectProvider">Model not loaded</span></span></div>
+      <div class="detect-list" id="detectList">No supported device detected</div>
+      <div><strong id="detectFps">0.0</strong> FPS</div>
     </div>
 
     <!-- Progress -->
@@ -549,6 +564,7 @@ html,body{
   </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
